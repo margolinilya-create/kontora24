@@ -64,6 +64,13 @@ export const DEFAULT_CALC_SETTINGS = Object.freeze({
   // ценовой группы) и позиция склада NFC-метки.
   material_k: 1.5,
   nfc_material_id: null,
+  // R29 (ТЗ 03.12): себестоимость одного стикера в 3D-стикерпаке, ₽ —
+  // большее из двух линий g(s) = max(small_fix + small_rate·s, big_fix + big_rate·s),
+  // s — площадь стикера, см².
+  pack_stickers: {
+    small_fix: 2.94, small_rate: 0.595,
+    big_fix: 1.366, big_rate: 0.77,
+  },
 })
 
 // Ступени таблицы «Цены по тиражам» (А.2). Цена считается на нижней границе.
@@ -136,7 +143,7 @@ export function markupFor(qty, qmax, mMax, mMin) {
  * Себестоимость 1 см² с разбивкой по статьям (А.1).
  * @returns {{ total: number, items: Array<{key, label, value}> }}
  */
-export function costPerCm2({ product, filmGroup, resin3d, lamination, materialPriceCm2 }, settings) {
+export function costPerCm2({ product, filmGroup, resin3d, lamination, materialPriceCm2, perSticker }, settings) {
   const s = normalizeSettings(settings)
   const branch = resin3d ? s.resin3d : s.vinyl
   // R27.2: позиция без ценовой группы — цена склада за 1 см² × коэффициент K;
@@ -150,7 +157,8 @@ export function costPerCm2({ product, filmGroup, resin3d, lamination, materialPr
     { key: 'ink', label: 'Краска', value: s.ink },
     { key: 'labor_print', label: 'Труд — печать', value: s.labor_print },
   ]
-  if (resin3d) {
+  // R29: при расчёте по стикерам смола и заливка уходят в стикеры (g(s)), а не в лист.
+  if (resin3d && !perSticker) {
     // 3D стикер: смола ×1,0 + заливка ×0,5; 3D стикерпак: смола ×0,5 + заливка ×1,0.
     const isPack = product === 'pack'
     items.push({ key: 'resin', label: 'Смола', value: s.resin3d.resin * (isPack ? 0.5 : 1.0) })
@@ -161,6 +169,31 @@ export function costPerCm2({ product, filmGroup, resin3d, lamination, materialPr
   if (lamination) items.push({ key: 'lamination', label: 'Ламинация', value: s.lamination })
   const total = items.reduce((acc, i) => acc + i.value, 0)
   return { total, items }
+}
+
+/** R29: себестоимость одного стикера 3D-стикерпака, ₽ (areaCm2 — площадь стикера, см²). */
+export function stickerCost(areaCm2Value, settings) {
+  const p = normalizeSettings(settings).pack_stickers
+  const a = Number(areaCm2Value)
+  if (!(a > 0)) return 0
+  return Math.max(p.small_fix + p.small_rate * a, p.big_fix + p.big_rate * a)
+}
+
+/** R29: стикеры [[wMm, hMm], …] — только пары положительных конечных чисел. */
+export function normalizeStickers(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const item of list) {
+    if (!Array.isArray(item) || item.length < 2) continue
+    const w = Number(item[0]); const h = Number(item[1])
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) out.push([w, h])
+  }
+  return out
+}
+
+/** R29: новая формула — стикерпак + 3D заливка + непустой список стикеров. */
+export function isPackStickersMode({ product, options, stickers }) {
+  return product === 'pack' && !!options?.resin3d && normalizeStickers(stickers).length > 0
 }
 
 /** Русское название продукции для текста клиенту и итога. */
@@ -246,11 +279,22 @@ export function calculate(input, settings) {
   const viewsCount = views.length
 
   const S = areaCm2(input.widthMm, input.heightMm)
+  // R29: C = c_лист·S + Σ g(sᵢ) + NFC — только для 3D-стикерпака со стикерами.
+  // Иначе поле stickers игнорируется и расчёт совпадает с прежним до копейки.
+  const stickerList = product === 'pack' && opts.resin3d ? normalizeStickers(input.stickers) : []
+  const perSticker = stickerList.length > 0
   const cost = costPerCm2({
-    product, filmGroup: input.filmGroup, resin3d: !!opts.resin3d, lamination: !!opts.lamination, materialPriceCm2,
+    product, filmGroup: input.filmGroup, resin3d: !!opts.resin3d, lamination: !!opts.lamination, materialPriceCm2, perSticker,
   }, s)
+  const sheetCost = cost.total * S
+  const stickers = stickerList.map(([w, h]) => {
+    const area = areaCm2(w, h)
+    return { w, h, area, cost: stickerCost(area, s) }
+  })
+  const stickersCost = stickers.reduce((acc, x) => acc + x.cost, 0)
+  const stickersArea = stickers.reduce((acc, x) => acc + x.area, 0)
   // R27.2: NFC-метка — в себестоимость штуки (без K), наценивается вместе со всем.
-  const C = cost.total * S + nfcUnit
+  const C = sheetCost + stickersCost + nfcUnit
 
   const branch = opts.resin3d ? s.resin3d : s.vinyl
   const mMax = product === 'pack' ? branch.markup_pack_max : branch.markup_sticker_max
@@ -299,6 +343,7 @@ export function calculate(input, settings) {
       manualHours: opts.manual ? manualHours : null,
       views,
       options: OPTION_KEYS.reduce((acc, k) => ({ ...acc, [k]: !!opts[k] }), {}),
+      stickers: perSticker ? stickerList : null,
     },
     productLabel: productLabel({ product, resin3d: !!opts.resin3d, cut: !!opts.cut }),
     orderType: orderTypeFor({ product, resin3d: !!opts.resin3d, cut: !!opts.cut }),
@@ -308,6 +353,13 @@ export function calculate(input, settings) {
     tirageAreaM2: (S * qty) / 10000,
     costPerCm2: cost.total,
     costBreakdown: cost.items,
+    // R29: стикеры 3D-стикерпака — отдельно от статей за 1 см² листа.
+    perSticker,
+    sheetCost,
+    stickers,
+    stickersCost,
+    stickersArea,
+    coverage: S > 0 ? stickersArea / S : 0,
     costPerUnit: C,
     nfcCostPerUnit: nfcUnit,
     nfcPerUnitDelta,
@@ -376,8 +428,14 @@ export const RATE_PATHS = [
   'vinyl.rent', 'vinyl.tax',
   'resin3d.resin', 'resin3d.rent', 'resin3d.tax',
 ]
+// R29: ставки стикера 3D-стикерпака — до трёх знаков после запятой.
+export const RATE3_PATHS = [
+  'pack_stickers.small_fix', 'pack_stickers.small_rate',
+  'pack_stickers.big_fix', 'pack_stickers.big_rate',
+]
 export const NUMBER_PATHS = [
   ...RATE_PATHS,
+  ...RATE3_PATHS,
   'vinyl.markup_sticker_max', 'vinyl.markup_sticker_min', 'vinyl.markup_pack_max', 'vinyl.markup_pack_min',
   'resin3d.markup_sticker_max', 'resin3d.markup_sticker_min', 'resin3d.markup_pack_max', 'resin3d.markup_pack_min',
   'options.urgent_pct', 'options.cut_pct', 'options.partner_pct', 'options.bag_rub',
@@ -414,6 +472,9 @@ export function validateCalcSettings(settings) {
     if (v < 0) { errors[path] = 'Не меньше 0'; continue }
     if (RATE_PATHS.includes(path) && Math.abs(v * 100 - Math.round(v * 100)) > 1e-9) {
       errors[path] = 'Не больше двух знаков после запятой'
+    }
+    if (RATE3_PATHS.includes(path) && Math.abs(v * 1000 - Math.round(v * 1000)) > 1e-7) {
+      errors[path] = 'Не больше трёх знаков после запятой'
     }
   }
   if (!errors.material_k) {

@@ -254,13 +254,13 @@ export function restoreCalcState(snapshot) {
     manualHours: inp.manual_hours != null ? clampManualHours(inp.manual_hours) : null,
   }
   const version = Number(snapshot.version) || 1
-  if (version >= 3) {
-    const stickers = normalizeStickers(inp.stickers)
-    if (stickers.length > 0) {
-      state.stickers = stickers
-      state.stickersMode = 'list'
-    }
+  const stickers = version >= 3 ? normalizeStickers(inp.stickers) : []
+  if (stickers.length > 0) {
+    state.stickers = stickers
+    state.stickersMode = 'list'
   } else if (product === 'pack' && options.resin3d) {
+    // v1/v2 (и повреждённый v3 без стикеров) — расчёт по прежней формуле:
+    // калькулятор откроется с пустым блоком и попросит указать стикеры.
     state.legacyFormula = true
   }
   return state

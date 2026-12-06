@@ -70,14 +70,14 @@ const EMPTY_OPTIONS = {
   partner: false, cut: false, nfc: false, design: false, designEdit: false, manual: false,
 }
 
-// R29: стикеров в паке по умолчанию (режим «Одного размера», 30×30 мм).
-const STICKERS_DEFAULT_COUNT = 8
+// R29: число стикеров по умолчанию не задано — цена 3D-стикерпака появляется,
+// только когда стикеры указаны (ТЗ 03.12); размер по умолчанию 30×30 мм.
 
 /** R29: начальное состояние блока «Стикеры в паке» из восстановленного расчёта. */
 function initialStickersState(restored) {
   const base = {
     mode: 'same',
-    countText: String(STICKERS_DEFAULT_COUNT),
+    countText: '',
     w: String(STICKER_DEFAULT_MM),
     h: String(STICKER_DEFAULT_MM),
     sizesText: '',
@@ -165,7 +165,7 @@ export default function CalculatorPage() {
 
   // R29: стикеры 3D-стикерпака — только когда блок виден.
   const stickersVisible = product === 'pack' && !!options.resin3d
-  const stickersCount = clampStickersCount(stickersCountText)
+  const stickersCount = String(stickersCountText ?? '').trim() === '' ? 0 : clampStickersCount(stickersCountText)
   const parsedList = useMemo(() => parseStickerList(sizesText), [sizesText])
   const stickers = useMemo(
     () => (stickersMode === 'same' ? sameSizeStickers(stickersCount, stickerW, stickerH) : parsedList.stickers),

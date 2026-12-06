@@ -24,7 +24,11 @@ export async function uploadAttachment(orderId, file, _uploadedBy, opts = {}) {
   if (userErr) throw userErr
   if (!user) throw new Error('Не авторизован. Войдите снова.')
 
-  const ext = file.name.split('.').pop()
+  // Расширение — только из имени после последней точки, латиница/цифры до 8 знаков
+  // (имя без точки или с «/» не попадает в путь хранилища).
+  const name = String(file?.name || '')
+  const rawExt = name.includes('.') ? name.split('.').pop() : ''
+  const ext = rawExt.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'bin'
   const prefix = opts.pathPrefix ? `${opts.pathPrefix}-` : ''
   const path = `${orderId}/${prefix}${Date.now()}.${ext}`
 

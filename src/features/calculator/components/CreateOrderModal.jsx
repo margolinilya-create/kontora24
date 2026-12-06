@@ -133,17 +133,23 @@ export function CreateOrderModal({
         })
       }
     }
-    const label = `Заказ #${formatOrderNumber(order)} создан`
-    toast.success(
-      <span>
-        {label}{' · '}
-        <button type="button" className="underline font-semibold" onClick={() => navigate(`/orders/${order.id}`)}>
-          открыть
-        </button>
-      </span>,
-    )
-    if (layoutFailed) toast.error('Заказ создан, макет не прикрепился. Прикрепите его вручную')
-    onClose()
+    // Заказ уже создан: отсюда ничего не должно бросать — иначе форма покажет
+    // ошибку и повторное нажатие создаст дубль заказа.
+    try {
+      const label = `Заказ #${formatOrderNumber(order)} создан`
+      toast.success(
+        <span>
+          {label}{' · '}
+          <button type="button" className="underline font-semibold" onClick={() => navigate(`/orders/${order.id}`)}>
+            открыть
+          </button>
+        </span>,
+      )
+      if (layoutFailed) toast.error('Заказ создан, макет не прикрепился. Прикрепите его вручную')
+      onClose()
+    } catch (err) {
+      captureError(err, { tags: { source: 'CreateOrderModal.handleCreated' }, extra: { orderId: order?.id } })
+    }
   }
 
   return (

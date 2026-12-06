@@ -188,9 +188,11 @@ describe('CalculatorPage', () => {
   })
 
   describe('R29: стикеры в 3D-стикерпаке', () => {
-    // К1: 3D-стикерпак 105×148, белая, 500 шт; по умолчанию 8 стикеров 30×30.
+    // К1: 3D-стикерпак 105×148, белая, 500 шт, 8 стикеров 30×30 («Одного размера»).
     const PACK3D = { product: 'pack', width: '105', height: '148', filmId: 'f1', views: [500], options: { resin3d: true } }
-    const renderPack = (more = {}) => render(<CalculatorPage />, { state: { calcRestore: { ...PACK3D, ...more } } })
+    const EIGHT = { stickers: Array.from({ length: 8 }, () => [30, 30]), stickersMode: 'same' }
+    const renderPack = (more = {}) => render(<CalculatorPage />, { state: { calcRestore: { ...PACK3D, ...EIGHT, ...more } } })
+    const renderPackEmpty = () => render(<CalculatorPage />, { state: { calcRestore: PACK3D } })
     const blockTitle = () => screen.queryByRole('heading', { name: 'Стикеры в паке' })
 
     it('блок виден только у стикерпака с 3D заливкой', () => {
@@ -204,7 +206,21 @@ describe('CalculatorPage', () => {
       expect(blockTitle()).toBeNull()
     })
 
-    it('по умолчанию 8 стикеров 30×30: К1 — 191,5 ₽/шт, 95 758 ₽, таблица по числу стикеров', () => {
+    it('новый 3D-стикерпак: число стикеров не задано — цены нет, «+» ставит 1', () => {
+      renderPackEmpty()
+      expect(screen.getByRole('radio', { name: 'Одного размера' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByLabelText('Стикеров в паке').value).toBe('')
+      expect(screen.getByLabelText('Ширина стикера, мм').value).toBe('30')
+      expect(screen.getAllByText('Укажите стикеры в паке').length).toBeGreaterThan(0)
+      expect(screen.getByRole('button', { name: 'Создать заказ' })).toBeDisabled()
+      expect(screen.queryByText('Размер стикера — от 3 до 500 мм')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Больше стикеров' }))
+      expect(screen.getByLabelText('Стикеров в паке').value).toBe('1')
+      // К6-подобно: 1 стикер — цена появилась, заказ можно создать.
+      expect(screen.getByRole('button', { name: 'Создать заказ' })).not.toBeDisabled()
+    })
+
+    it('8 стикеров 30×30: К1 — 191,5 ₽/шт, 95 758 ₽, таблица по числу стикеров', () => {
       renderPack()
       expect(screen.getByRole('radio', { name: 'Одного размера' })).toHaveAttribute('aria-checked', 'true')
       expect(screen.getByLabelText('Стикеров в паке').value).toBe('8')
@@ -288,7 +304,7 @@ describe('CalculatorPage', () => {
     })
 
     it('расчёт по прежней формуле: сообщение, пока стикеры не указаны', () => {
-      renderPack({ legacyFormula: true })
+      render(<CalculatorPage />, { state: { calcRestore: { ...PACK3D, legacyFormula: true } } })
       expect(screen.getByText('Расчёт сделан по прежней формуле. Укажите стикеры, чтобы пересчитать')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Создать заказ' })).toBeDisabled()
       fireEvent.change(screen.getByLabelText('Размеры стикеров, мм'), { target: { value: '30 × 30' } })

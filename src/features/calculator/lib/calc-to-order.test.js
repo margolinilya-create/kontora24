@@ -390,3 +390,15 @@ describe('R29: стикеры 3D-стикерпака — снимок v3, фо�
     expect(restoreCalcState(sticker3d)).not.toHaveProperty('legacyFormula')
   })
 })
+
+describe('R29 (ревью) — повреждённый снимок v3 3D-стикерпака без стикеров', () => {
+  it('восстанавливается как расчёт по прежней формуле, без выдуманных стикеров', () => {
+    const snap = {
+      version: 3,
+      input: { product: 'pack', width_mm: 105, height_mm: 148, views: [500], options: { resin3d: true }, stickers: [] },
+    }
+    const st = restoreCalcState(snap)
+    expect(st.legacyFormula).toBe(true)
+    expect(st.stickers).toBeUndefined()
+  })
+})

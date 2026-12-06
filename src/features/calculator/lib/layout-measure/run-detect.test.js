@@ -57,6 +57,30 @@ describe('runDetect', () => {
     expect(b).toEqual(a)
   })
 
+  it('пока worker занят, копится только последний запрос; промежуточные отменяются', async () => {
+    const posted = []
+    class SlowWorker {
+      postMessage(msg) {
+        posted.push(msg.id)
+        const result = detect(new Uint8ClampedArray(msg.buffer), msg.width, msg.height, msg.opts)
+        setTimeout(() => this.onmessage({ data: { id: msg.id, result } }), 5)
+      }
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', SlowWorker)
+    const { runDetect, isSuperseded } = await import('./run-detect')
+    const img = sample()
+    const p1 = runDetect(img.data, img.w, img.h, OPTS)
+    const p2 = runDetect(img.data, img.w, img.h, OPTS)
+    const p3 = runDetect(img.data, img.w, img.h, OPTS)
+    const [r1, r2, r3] = await Promise.allSettled([p1, p2, p3])
+    expect(r1.status).toBe('fulfilled')
+    expect(r2.status).toBe('rejected')
+    expect(isSuperseded(r2.reason)).toBe(true)
+    expect(r3.status).toBe('fulfilled')
+    expect(posted).toHaveLength(2) // второй запрос в worker не ушёл
+  })
+
   it('worker не загрузился — ожидающие запросы досчитываются синхронно', async () => {
     class BrokenWorker {
       postMessage() { setTimeout(() => this.onerror({ preventDefault() {} }), 0) }

@@ -11,7 +11,7 @@ import {
   loadLayoutFile, validateLayoutFile, layoutFileKind,
   LAYOUT_ACCEPT, LAYOUT_READ_ERROR, LAYOUT_TOO_LARGE,
 } from '../lib/layout-measure/load-file'
-import { runDetect } from '../lib/layout-measure/run-detect'
+import { runDetect, isSuperseded } from '../lib/layout-measure/run-detect'
 import {
   computeScale, paramsFromSensitivity, buildMeasuredBoxes, sameBox, NO_PACK_SIZE_NOTE,
 } from '../lib/layout-measure/scale'
@@ -244,11 +244,16 @@ export function LayoutMeasure({ packWidthMm, packHeightMm, file, onFileChange, o
     setMeasuring(true)
     const timer = setTimeout(() => {
       runDetect(source.imageData, source.width, source.height, { mode: method, ...paramsFromSensitivity(sens, pre, mergeMm) })
-        .then((res) => { if (id === seqRef.current) setDetected(res) })
-        .catch((err) => {
+        .then((res) => {
           if (id !== seqRef.current) return
+          setDetected(res)
+          setError((prev) => (prev === LAYOUT_READ_ERROR ? null : prev))
+        })
+        .catch((err) => {
+          if (id !== seqRef.current || isSuperseded(err)) return
           captureError(err, { tags: { source: 'LayoutMeasure.detect' } })
-          setDetected({ regime: '', boxes: [], pack: { x: 0, y: 0, w: source.width, h: source.height } })
+          setDetected(null)
+          setError(LAYOUT_READ_ERROR)
         })
         .finally(() => { if (id === seqRef.current) setMeasuring(false) })
     }, DETECT_DEBOUNCE_MS)
@@ -297,6 +302,19 @@ export function LayoutMeasure({ packWidthMm, packHeightMm, file, onFileChange, o
     document.addEventListener('paste', onPaste)
     return () => document.removeEventListener('paste', onPaste)
   }, [acceptFile])
+
+  // Файл, брошенный мимо области загрузки, браузер открыл бы вместо калькулятора
+  // (расчёт потерян) — пока блок на экране, такие перетаскивания гасим.
+  useEffect(() => {
+    const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files')
+    const block = (e) => { if (hasFiles(e)) e.preventDefault() }
+    window.addEventListener('dragover', block)
+    window.addEventListener('drop', block)
+    return () => {
+      window.removeEventListener('dragover', block)
+      window.removeEventListener('drop', block)
+    }
+  }, [])
 
   const openPicker = () => inputRef.current?.click()
 
@@ -464,6 +482,7 @@ export function LayoutMeasure({ packWidthMm, packHeightMm, file, onFileChange, o
             width={source.width}
             height={source.height}
             role="img"
+            style={{ touchAction: 'pan-y' }}
             aria-label={`Макет стикерпака${included ? `, отмечено стикеров: ${included}` : ''}`}
             aria-describedby={hintId}
             onPointerDown={onPointerDown}

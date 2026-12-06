@@ -5,11 +5,11 @@
 // Режимы: «Одного размера» (N одинаковых), «Список размеров» (по строке на
 // стикер), «Из макета» (замер по картинке/PDF → тот же список, его можно править).
 
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import Button from '@/shared/components/Button'
 import Input from '@/shared/components/Input'
 import {
-  clampStickersCount, formatStickerList, summarizeStickers,
+  clampStickersCount, formatStickerList, summarizeStickers, isValidStickerSide,
   STICKER_MIN_MM, STICKER_MAX_MM, STICKERS_COUNT_MIN, STICKERS_COUNT_MAX,
 } from '../lib/pack-stickers'
 import { formatArea } from '../lib/copy-text'
@@ -64,15 +64,47 @@ export function PackStickersBlock({
   const uid = useId()
   const listId = `${uid}-list`
   const listHintId = `${uid}-list-hint`
-  const count = clampStickersCount(countText)
+  // Пустое поле = стикеры ещё не указаны (цена не показывается, ТЗ 03.12).
+  const countEmpty = String(countText ?? '').trim() === ''
+  const count = countEmpty ? 0 : clampStickersCount(countText)
   const summary = summarizeStickers(stickers, packWidthMm, packHeightMm)
   const hasStickers = summary.count > 0
+
+  // Замер не затирает список, поправленный вручную: новый результат ждёт кнопки.
+  const [listEdited, setListEdited] = useState(false)
+  const [pendingMeasured, setPendingMeasured] = useState(null)
 
   function step(delta) {
     onCountTextChange(String(clampStickersCount(count + delta)))
   }
 
-  const sizeOutOfRange = mode === 'same' && !hasStickers && String(widthText).trim() !== '' && String(heightText).trim() !== ''
+  const mmNum = (v) => Number(String(v ?? '').replace(',', '.'))
+  const sizeOutOfRange = mode === 'same'
+    && String(widthText).trim() !== '' && String(heightText).trim() !== ''
+    && !(isValidStickerSide(mmNum(widthText)) && isValidStickerSide(mmNum(heightText)))
+
+  function handleMeasured(list) {
+    if (listEdited && String(sizesText ?? '').trim() !== '') {
+      setPendingMeasured(list)
+      return
+    }
+    setPendingMeasured(null)
+    onSizesTextChange(formatStickerList(list))
+  }
+
+  function applyPending() {
+    if (!pendingMeasured) return
+    onSizesTextChange(formatStickerList(pendingMeasured))
+    setPendingMeasured(null)
+    setListEdited(false)
+  }
+
+  function handleLayoutFileChange(f) {
+    // Новый макет — список снова берётся из замера.
+    setListEdited(false)
+    setPendingMeasured(null)
+    onLayoutFileChange?.(f)
+  }
 
   return (
     <div className="bg-surface rounded-2xl border border-border p-4 space-y-4" aria-labelledby={`${uid}-title`} role="group">
@@ -119,7 +151,8 @@ export function PackStickersBlock({
                 inputMode="numeric"
                 value={countText}
                 onChange={(e) => onCountTextChange(cleanCount(e.target.value))}
-                onBlur={() => onCountTextChange(String(count))}
+                onBlur={() => onCountTextChange(countEmpty ? '' : String(count))}
+                placeholder="—"
                 className="w-16 rounded-xl border border-border bg-surface px-2 py-2 text-center text-sm font-semibold tabular-nums text-text min-h-[44px] focus:outline-none focus:ring-2 focus:ring-accent/60"
               />
               <Button type="button" variant="secondary" size="sm" aria-label="Больше стикеров"
@@ -144,8 +177,8 @@ export function PackStickersBlock({
           packWidthMm={packWidthMm}
           packHeightMm={packHeightMm}
           file={layoutFile}
-          onFileChange={onLayoutFileChange}
-          onStickersMeasured={(list) => onSizesTextChange(formatStickerList(list))}
+          onFileChange={handleLayoutFileChange}
+          onStickersMeasured={handleMeasured}
           onSetPackSize={onSetPackSize}
         />
       )}
@@ -159,7 +192,10 @@ export function PackStickersBlock({
             id={listId}
             rows={6}
             value={sizesText}
-            onChange={(e) => onSizesTextChange(e.target.value)}
+            onChange={(e) => {
+              if (mode === 'layout') setListEdited(true)
+              onSizesTextChange(e.target.value)
+            }}
             placeholder={LIST_PLACEHOLDER}
             aria-describedby={listHintId}
             spellCheck={false}
@@ -170,6 +206,14 @@ export function PackStickersBlock({
               ? 'Список можно поправить вручную: один стикер в строке, ширина × высота'
               : 'Один стикер в строке: ширина × высота'}
           </p>
+          {mode === 'layout' && pendingMeasured && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-warning/50 bg-warning/15 px-3 py-2 text-sm" role="status">
+              <span className="flex-1 min-w-0">Список поправлен вручную — новый замер не подставлен</span>
+              <Button type="button" variant="secondary" size="sm" onClick={applyPending}>
+                Подставить замер ({pendingMeasured.length})
+              </Button>
+            </div>
+          )}
           {invalidCount > 0 && (
             <p className="text-xs text-warning font-medium mt-1" role="status">
               Не учтено строк: {invalidCount} (размер от {STICKER_MIN_MM} до {STICKER_MAX_MM} мм)

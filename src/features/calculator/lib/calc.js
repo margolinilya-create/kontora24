@@ -355,6 +355,9 @@ export function calculate(input, settings) {
     costBreakdown: cost.items,
     // R29: стикеры 3D-стикерпака — отдельно от статей за 1 см² листа.
     perSticker,
+    // 3D-стикерпак без стикеров посчитан по прежней формуле: показывать цену
+    // и создавать заказ по такому результату нельзя (обязательность — в интерфейсе).
+    stickersRequired: product === 'pack' && !!opts.resin3d && !perSticker,
     sheetCost,
     stickers,
     stickersCost,

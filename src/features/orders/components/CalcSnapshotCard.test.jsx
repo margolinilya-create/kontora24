@@ -79,4 +79,51 @@ describe('CalcSnapshotCard', () => {
     renderCard({ price_final: 35751, calc_snapshot: SNAP }, [{ idx: 1, qty: 200, width_mm: 105, height_mm: 148 }])
     expect(screen.queryByText(/Виды изменены после расчёта/)).toBeNull()
   })
+
+  describe('R29: снимок v3 3D-стикерпака', () => {
+    const SNAP_V3 = {
+      ...SNAP,
+      version: 3,
+      input: {
+        ...SNAP.input,
+        stickers: [[41, 21], [30.5, 30]],
+        stickers_source: 'layout',
+        pack_sticker_rates: { small_fix: 2.94, small_rate: 0.595, big_fix: 1.366, big_rate: 0.77 },
+      },
+      stickers_count: 2,
+      stickers_area_cm2: 17.76,
+      stickers_cost: 15.1,
+      sheet_cost: 120.3,
+    }
+
+    it('«Стикеров в паке» и раскрывающийся список размеров', () => {
+      renderCard({ price_final: 35751, calc_snapshot: SNAP_V3 })
+      expect(screen.getByText('Стикеров в паке')).toBeInTheDocument()
+      expect(screen.getByText('2')).toBeInTheDocument()
+      expect(screen.getByText('Размеры стикеров').closest('details')).not.toBeNull()
+      expect(screen.getByText('1. 41 × 21 мм')).toBeInTheDocument()
+      expect(screen.getByText('2. 30,5 × 30 мм')).toBeInTheDocument()
+    })
+
+    it('«Открыть в калькуляторе» передаёт стикеры списком (и текущие виды заказа)', () => {
+      renderCard({ price_final: 35751, calc_snapshot: SNAP_V3 }, [
+        { idx: 1, qty: 150, width_mm: 105, height_mm: 148 },
+        { idx: 2, qty: 50, width_mm: 105, height_mm: 148 },
+      ])
+      fireEvent.click(screen.getByRole('button', { name: 'Открыть в калькуляторе' }))
+      const state = JSON.parse(screen.getByTestId('calc-state').textContent)
+      expect(state).toMatchObject({ stickers: [[41, 21], [30.5, 30]], stickersMode: 'list', views: [150, 50] })
+      expect(state.legacyFormula).toBeUndefined()
+    })
+
+    it('v1/v2 — без строк о стикерах; в калькулятор уходит legacyFormula', () => {
+      renderCard({ price_final: 35751, calc_snapshot: SNAP })
+      expect(screen.queryByText('Стикеров в паке')).toBeNull()
+      expect(screen.queryByText('Размеры стикеров')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Открыть в калькуляторе' }))
+      const state = JSON.parse(screen.getByTestId('calc-state').textContent)
+      expect(state.legacyFormula).toBe(true)
+      expect(state.stickers).toBeUndefined()
+    })
+  })
 })

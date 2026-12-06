@@ -3,7 +3,7 @@ import { calculate, DEFAULT_CALC_SETTINGS } from './calc'
 import { getOrderRoute } from '@/shared/constants'
 import {
   mapCalcToOrder, buildCalcSnapshot, orderPricePerUnit, calcPriceDiff,
-  restoreCalcState, designStatusFor,
+  restoreCalcState, designStatusFor, CALC_SNAPSHOT_VERSION,
 } from './calc-to-order'
 
 const S = DEFAULT_CALC_SETTINGS
@@ -120,7 +120,7 @@ describe('buildCalcSnapshot', () => {
       detailedText: 'Расчёт…', author: { id: 'u1', name: 'Менеджер' }, settingsHistoryId: 42, now,
     })
     expect(snap).toMatchObject({
-      version: 2,
+      version: CALC_SNAPSHOT_VERSION,
       calculated_at: '2026-11-17T10:00:00.000Z',
       calculated_by: { id: 'u1', name: 'Менеджер' },
       settings_history_id: 42,
@@ -223,7 +223,7 @@ describe('R27: NFC-метка, ручные операции, снимок v2', 
   it('снимок v2: цена материала, NFC, часы и ставка', () => {
     const r = pack({ urgent: true, nfc: true, manual: true })
     const snap = buildCalcSnapshot(r, { nfc: NFC })
-    expect(snap.version).toBe(2)
+    expect(snap.version).toBe(CALC_SNAPSHOT_VERSION)
     expect(snap.input).toMatchObject({
       material_price_cm2: null, material_price_source: 'group',
       nfc_material_id: 'nfc-1', nfc_price: 75 / 11, manual_hours: 2, manual_rate: 500,
@@ -268,5 +268,125 @@ describe('R27: NFC-метка, ручные операции, снимок v2', 
     const state = restoreCalcState(v1)
     expect(state).toMatchObject({ product: 'pack', width: '105', height: '148', filmId: 'film-1', views: [100, 100], manualHours: null })
     expect(state.options).toMatchObject({ resin3d: true, urgent: true, cut: false, nfc: false, manual: false })
+  })
+})
+
+describe('R29: стикеры 3D-стикерпака — снимок v3, форма, восстановление', () => {
+  const STICKERS = [[41, 21], [30, 30], [55.5, 20]]
+  const pack3d = (extra = {}) => calc({
+    product: 'pack', widthMm: 105, heightMm: 148, views: [200],
+    options: { resin3d: true }, stickers: STICKERS, ...extra,
+  })
+  const SNAP_ONLY_KEYS = ['stickers_count', 'stickers_area_cm2', 'stickers_cost', 'sheet_cost']
+  const INPUT_ONLY_KEYS = ['stickers', 'stickers_source', 'pack_sticker_rates']
+
+  it('версия снимка — 3', () => {
+    expect(CALC_SNAPSHOT_VERSION).toBe(3)
+  })
+
+  it('снимок 3D-пака со стикерами: размеры, источник, ставки g(s), итоги по стикерам', () => {
+    const r = pack3d()
+    expect(r.perSticker).toBe(true)
+    const settings = { pack_stickers: { small_fix: 3, small_rate: '0.6' } }
+    const snap = buildCalcSnapshot(r, { stickersSource: 'layout', settings })
+    expect(snap.version).toBe(3)
+    expect(snap.input.stickers).toEqual(STICKERS)
+    expect(snap.input.stickers_source).toBe('layout')
+    // Нормализованные настройки: незаданные ставки — по умолчанию.
+    expect(snap.input.pack_sticker_rates).toEqual({
+      small_fix: 3, small_rate: 0.6,
+      big_fix: DEFAULT_CALC_SETTINGS.pack_stickers.big_fix,
+      big_rate: DEFAULT_CALC_SETTINGS.pack_stickers.big_rate,
+    })
+    expect(snap.stickers_count).toBe(3)
+    expect(snap.stickers_area_cm2).toBeCloseTo(r.stickersArea, 10)
+    expect(snap.stickers_cost).toBeCloseTo(r.stickersCost, 10)
+    expect(snap.sheet_cost).toBeCloseTo(r.sheetCost, 10)
+    // Снимок не держит ссылки на массивы результата и сериализуется в jsonb.
+    expect(snap.input.stickers).not.toBe(r.input.stickers)
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
+  })
+
+  it('без настроек — ставки по умолчанию; неизвестный источник → null', () => {
+    const snap = buildCalcSnapshot(pack3d(), { stickersSource: 'paste' })
+    expect(snap.input.pack_sticker_rates).toEqual(DEFAULT_CALC_SETTINGS.pack_stickers)
+    expect(snap.input.stickers_source).toBeNull()
+    for (const src of ['same', 'list', 'layout']) {
+      expect(buildCalcSnapshot(pack3d(), { stickersSource: src }).input.stickers_source).toBe(src)
+    }
+  })
+
+  it('остальная продукция: полей стикеров в снимке нет (в т.ч. 3D-пак без стикеров и стикер со стикерами)', () => {
+    const cases = [
+      calc({}),
+      calc({ options: { resin3d: true }, stickers: STICKERS }),
+      calc({ product: 'pack', stickers: STICKERS }),
+      calc({ product: 'pack', options: { resin3d: true } }),
+    ]
+    for (const r of cases) {
+      expect(r.perSticker).toBe(false)
+      const snap = buildCalcSnapshot(r, { stickersSource: 'list' })
+      for (const k of SNAP_ONLY_KEYS) expect(snap, k).not.toHaveProperty(k)
+      for (const k of INPUT_ONLY_KEYS) expect(snap.input, k).not.toHaveProperty(k)
+    }
+  })
+
+  it('форма заказа: stickers_per_pack = число стикеров, метка «из расчёта»', () => {
+    const { values, prefilledKeys } = mapCalcToOrder(pack3d())
+    expect(values.order_type).toBe('stickerpack3D')
+    expect(values.stickers_per_pack).toBe(3)
+    expect(prefilledKeys).toContain('stickers_per_pack')
+  })
+
+  it('форма заказа: у остальной продукции stickers_per_pack не заполняется', () => {
+    for (const r of [calc({}), calc({ product: 'pack' }), calc({ product: 'pack', options: { resin3d: true } })]) {
+      const { values, prefilledKeys } = mapCalcToOrder(r)
+      expect(values).not.toHaveProperty('stickers_per_pack')
+      expect(prefilledKeys).not.toContain('stickers_per_pack')
+    }
+  })
+
+  it('restoreCalcState v3: стикеры списком, пересчёт даёт ту же цену', () => {
+    const r = pack3d({ views: [100, 50] })
+    const state = restoreCalcState(buildCalcSnapshot(r, { stickersSource: 'same' }))
+    expect(state).toMatchObject({ product: 'pack', stickers: STICKERS, stickersMode: 'list', views: [100, 50] })
+    expect(state).not.toHaveProperty('legacyFormula')
+    const again = calculate({
+      product: state.product, widthMm: 105, heightMm: 148, filmGroup: 'white',
+      views: state.views, options: state.options, stickers: state.stickers,
+    }, S)
+    expect(again.totalRounded).toBe(r.totalRounded)
+  })
+
+  it('restoreCalcState v3 без стикеров (обычный пак/стикер) — без новых полей', () => {
+    for (const r of [calc({}), calc({ product: 'pack' })]) {
+      const state = restoreCalcState(buildCalcSnapshot(r))
+      expect(state).not.toHaveProperty('stickers')
+      expect(state).not.toHaveProperty('stickersMode')
+      expect(state).not.toHaveProperty('legacyFormula')
+    }
+  })
+
+  it('restoreCalcState v1/v2 3D-стикерпака → legacyFormula, стикеров нет', () => {
+    const base = {
+      input: {
+        product: 'pack', width_mm: 105, height_mm: 148, film_group: 'white',
+        film_material_id: 'film-1', views: [200], options: { resin3d: true },
+      },
+      qty: 200, total_rounded: 36751,
+    }
+    for (const version of [1, 2, undefined]) {
+      const state = restoreCalcState({ ...base, version })
+      expect(state.legacyFormula, `v${version}`).toBe(true)
+      expect(state).not.toHaveProperty('stickers')
+      expect(state).not.toHaveProperty('stickersMode')
+    }
+  })
+
+  it('restoreCalcState v1/v2 не 3D-пака — как раньше, без legacyFormula', () => {
+    const plainPack = { version: 2, input: { product: 'pack', width_mm: 105, height_mm: 148, views: [200], options: {} } }
+    const sticker3d = { version: 1, input: { product: 'sticker', width_mm: 50, height_mm: 50, views: [100], options: { resin3d: true } } }
+    expect(restoreCalcState(plainPack)).not.toHaveProperty('legacyFormula')
+    expect(restoreCalcState(sticker3d)).not.toHaveProperty('legacyFormula')
   })
 })

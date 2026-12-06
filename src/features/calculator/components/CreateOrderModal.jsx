@@ -4,6 +4,8 @@
 // меняется вслед за калькулятором. Десктоп — широкое окно с прокруткой,
 // телефон — на весь экран. Закрытие с изменёнными полями — с подтверждением.
 // Снимок расчёта пишется в k24_orders.calc_snapshot (финансовая колонка).
+// R29: макет, по которому замерены стикеры 3D-стикерпака, прикрепляется к заказу
+// после создания (ошибка прикрепления заказ не отменяет).
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -11,6 +13,8 @@ import ConfirmDialog from '@/shared/components/ConfirmDialog'
 import { toast } from '@/shared/stores/toast-store'
 import { supabase } from '@/shared/lib/supabase'
 import { formatOrderNumber } from '@/shared/lib/utils'
+import { captureError } from '@/shared/lib/sentry'
+import { uploadAttachment } from '@/features/orders/lib/order-attachments'
 import { useAuth } from '@/features/auth/hooks/useAuth'
 import { CreateOrderForm } from '@/features/orders/components/CreateOrderForm'
 import { mapCalcToOrder, buildCalcSnapshot, orderPricePerUnit } from '../lib/calc-to-order'
@@ -26,10 +30,15 @@ import { buildDetailedText } from '../lib/copy-text'
  * @param {'group'|'warehouse'|null} [props.materialPriceSource] — источник цены материала
  * @param {Object} [props.settings] — настройки калькулятора (текст «подробно»)
  * @param {Object} props.labels — { material, lamination } для текста «подробно»
+ * @param {File|null} [props.layoutFile] — R29: макет, по которому замерены стикеры;
+ *   прикрепляется к заказу после создания
+ * @param {'same'|'list'|'layout'|null} [props.stickersSource] — R29: откуда стикеры
+ *   (уходит в снимок расчёта)
  * @param {() => void} props.onClose
  */
 export function CreateOrderModal({
-  result, film, lam, nfc = null, materialPriceSource = null, settings, labels, onClose,
+  result, film, lam, nfc = null, materialPriceSource = null, settings, labels,
+  layoutFile = null, stickersSource = null, onClose,
 }) {
   const navigate = useNavigate()
   const { profile } = useAuth()
@@ -42,7 +51,7 @@ export function CreateOrderModal({
   const [prepared] = useState(() => {
     const mapped = mapCalcToOrder(result, { film, lam, nfc })
     const snapshot = buildCalcSnapshot(result, {
-      film, lam, nfc, labels, materialPriceSource,
+      film, lam, nfc, labels, materialPriceSource, settings, stickersSource,
       detailedText: buildDetailedText(result, labels, settings),
       author: profile ? { id: profile.id, name: profile.display_name || null } : null,
       now: new Date(),
@@ -51,6 +60,10 @@ export function CreateOrderModal({
       initialValues: { ...mapped.values, variants: mapped.variants },
       prefilledKeys: mapped.prefilledKeys,
       extraSelection: mapped.extraSelection,
+      // R29: число стикеров из расчёта — подсказка у «Стикеров в паке».
+      calcStickersCount: result.perSticker && Array.isArray(result.stickers) ? result.stickers.length : null,
+      // Макет фиксируется вместе с расчётом на момент открытия.
+      layoutFile,
       snapshot,
     }
   })
@@ -104,7 +117,22 @@ export function CreateOrderModal({
     return extra
   }, [prepared.snapshot])
 
-  function handleCreated(order) {
+  // Форма ждёт этот обработчик (кнопка «Создать заказ» в состоянии загрузки),
+  // поэтому повторно отправить заказ, пока макет загружается, нельзя.
+  async function handleCreated(order) {
+    let layoutFailed = false
+    const file = prepared.layoutFile
+    if (file) {
+      try {
+        await uploadAttachment(order.id, file, null, { kind: 'attachment', pathPrefix: 'calc-layout' })
+      } catch (err) {
+        layoutFailed = true
+        captureError(err, {
+          tags: { source: 'CreateOrderModal.uploadLayout' },
+          extra: { orderId: order.id, fileName: file.name, fileSize: file.size, fileType: file.type },
+        })
+      }
+    }
     const label = `Заказ #${formatOrderNumber(order)} создан`
     toast.success(
       <span>
@@ -114,6 +142,7 @@ export function CreateOrderModal({
         </button>
       </span>,
     )
+    if (layoutFailed) toast.error('Заказ создан, макет не прикрепился. Прикрепите его вручную')
     onClose()
   }
 
@@ -150,6 +179,7 @@ export function CreateOrderModal({
             initialValues={prepared.initialValues}
             prefilledKeys={prepared.prefilledKeys}
             initialExtraSelection={prepared.extraSelection}
+            calcStickersCount={prepared.calcStickersCount}
             buildExtraOrderData={buildExtraOrderData}
             onDirtyChange={setDirty}
             onCreated={handleCreated}

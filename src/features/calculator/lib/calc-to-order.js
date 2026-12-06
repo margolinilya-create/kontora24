@@ -6,12 +6,16 @@
 //   restoreCalcState    — «Открыть в калькуляторе»: снимок → состояние калькулятора
 // Без React и Supabase.
 
-import { OPTION_KEYS, clampManualHours } from './calc'
+import { OPTION_KEYS, clampManualHours, normalizeSettings, normalizeStickers } from './calc'
 import { formatHours } from './copy-text'
 
 // v1 — R25.6; v2 — R27 (ТЗ 19.11): цена материала по складу, NFC, ручные
-// операции. restoreCalcState читает обе версии (заказы до релиза — v1).
-export const CALC_SNAPSHOT_VERSION = 2
+// операции; v3 — R29 (ТЗ 03.12): стикеры 3D-стикерпака (размеры, источник,
+// ставки g(s)). restoreCalcState читает все версии (заказы до релиза — v1/v2).
+export const CALC_SNAPSHOT_VERSION = 3
+
+// R29: откуда в калькуляторе взялись стикеры — «одного размера» / список / макет.
+const STICKERS_SOURCES = new Set(['same', 'list', 'layout'])
 
 /** design / designEdit → design_status заказа (разработка важнее правки). */
 export function designStatusFor(options = {}) {
@@ -87,6 +91,11 @@ export function mapCalcToOrder(result, { film = null, lam = null, nfc = null } =
   if (!isPack) prefilledKeys.push('needs_individual_cut')
   if (variants.length > 1) prefilledKeys.push('variants')
   if (values.notes) prefilledKeys.push('notes')
+  // R29: 3D-стикерпак со стикерами — число стикеров в паке из расчёта.
+  if (result.perSticker && Array.isArray(result.stickers)) {
+    values.stickers_per_pack = result.stickers.length
+    prefilledKeys.push('stickers_per_pack')
+  }
 
   // R27.2: NFC-метка → доп. материал заказа (категория «Комплектующие»).
   const extraSelection = {}
@@ -105,14 +114,24 @@ const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100
 /**
  * Снимок расчёта (6.3): дата, кто считал, запись истории настроек, все входные
  * данные, цена за штуку, итого, себестоимость, наценка, текст «Скопировать подробно».
+ *
+ * R29 (v3): у 3D-стикерпака со стикерами (result.perSticker) дополнительно
+ * input.stickers ([[w, h]] мм), input.stickers_source ('same'|'list'|'layout'),
+ * input.pack_sticker_rates (ставки g(s) из settings) и на верхнем уровне
+ * stickers_count / stickers_area_cm2 / stickers_cost / sheet_cost. У остальной
+ * продукции этих полей нет.
+ *
+ * @param {Object} [opts.settings] — настройки калькулятора (ставки стикеров)
+ * @param {'same'|'list'|'layout'|null} [opts.stickersSource]
  */
 export function buildCalcSnapshot(result, {
   film = null, lam = null, nfc = null, labels = {}, detailedText = '', author = null,
   settingsHistoryId = null, now = new Date(), materialPriceSource = null,
+  settings = null, stickersSource = null,
 } = {}) {
   const manual = (result.extras || []).find((e) => e.key === 'manual')
   const opts = result.input.options || {}
-  return {
+  const snap = {
     version: CALC_SNAPSHOT_VERSION,
     calculated_at: now.toISOString(),
     calculated_by: author ? { id: author.id || null, name: author.name || null } : null,
@@ -156,6 +175,21 @@ export function buildCalcSnapshot(result, {
     markup: result.markup,
     detailed_text: detailedText,
   }
+  if (result.perSticker) {
+    const stickers = Array.isArray(result.stickers) ? result.stickers : []
+    const rates = normalizeSettings(settings).pack_stickers
+    snap.input.stickers = normalizeStickers(result.input.stickers)
+    snap.input.stickers_source = STICKERS_SOURCES.has(stickersSource) ? stickersSource : null
+    snap.input.pack_sticker_rates = {
+      small_fix: rates.small_fix, small_rate: rates.small_rate,
+      big_fix: rates.big_fix, big_rate: rates.big_rate,
+    }
+    snap.stickers_count = stickers.length
+    snap.stickers_area_cm2 = result.stickersArea
+    snap.stickers_cost = result.stickersCost
+    snap.sheet_cost = result.sheetCost
+  }
+  return snap
 }
 
 /**
@@ -193,7 +227,11 @@ export function calcPriceDiff(order) {
 /**
  * «Открыть в калькуляторе»: снимок → начальное состояние CalculatorPage.
  * Пересчёт идёт по ТЕКУЩИМ ставкам. Битый снимок → null (калькулятор с дефолтами).
- * Читает v1 (R25.6, без NFC/ручных операций — опции false, часы 1) и v2 (R27).
+ * Читает v1 (R25.6, без NFC/ручных операций — опции false, часы 1), v2 (R27)
+ * и v3 (R29):
+ *   - v3 со стикерами → stickers ([[w, h]] мм) и stickersMode: 'list';
+ *   - v1/v2 3D-стикерпака (посчитан по старой формуле, без стикеров) →
+ *     legacyFormula: true (калькулятор попросит ввести стикеры).
  */
 export function restoreCalcState(snapshot) {
   const inp = snapshot?.input
@@ -205,7 +243,7 @@ export function restoreCalcState(snapshot) {
   if (!views) return null
   const options = OPTION_KEYS.reduce((acc, k) => ({ ...acc, [k]: !!inp.options?.[k] }), {})
   if (product === 'pack') options.cut = false
-  return {
+  const state = {
     product,
     width: String(Math.floor(Number(inp.width_mm) || 0) || ''),
     height: String(Math.floor(Number(inp.height_mm) || 0) || ''),
@@ -215,4 +253,15 @@ export function restoreCalcState(snapshot) {
     options,
     manualHours: inp.manual_hours != null ? clampManualHours(inp.manual_hours) : null,
   }
+  const version = Number(snapshot.version) || 1
+  if (version >= 3) {
+    const stickers = normalizeStickers(inp.stickers)
+    if (stickers.length > 0) {
+      state.stickers = stickers
+      state.stickersMode = 'list'
+    }
+  } else if (product === 'pack' && options.resin3d) {
+    state.legacyFormula = true
+  }
+  return state
 }

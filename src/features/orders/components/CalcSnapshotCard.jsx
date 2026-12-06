@@ -10,12 +10,15 @@ import { formatDateTime } from '@/shared/lib/utils'
 import { OPTION_LABELS } from '@/features/calculator/lib/calc'
 import { calcPriceDiff, restoreCalcState } from '@/features/calculator/lib/calc-to-order'
 import { formatInt, formatPrice, formatRub } from '@/features/calculator/lib/copy-text'
+import { formatStickerList } from '@/features/calculator/lib/pack-stickers'
 import { InfoField } from './InfoField'
 import { itemsViewsQty, snapshotViewsChanged } from '../lib/order-variants'
 
 // R27.0: items — виды заказа (k24_order_items). Если тиражи видов отличаются
 // от расчёта — пометка «Виды изменены после расчёта»; «Открыть в калькуляторе»
 // подставляет текущие виды заказа.
+// R29: снимок v3 3D-стикерпака — «Стикеров в паке: N» и список размеров стикеров;
+// v1/v2 — как раньше. Стикеры из снимка уходят в калькулятор (restoreCalcState).
 export function CalcSnapshotCard({ order, items = [] }) {
   const navigate = useNavigate()
   const canCalc = useCanDo('view:calculator')
@@ -34,6 +37,12 @@ export function CalcSnapshotCard({ order, items = [] }) {
   const restore = baseRestore && currentViews.length > 0
     ? { ...baseRestore, views: currentViews }
     : baseRestore
+
+  // R29: v3 — стикеры 3D-стикерпака (у остальной продукции полей нет).
+  const hasStickers = Number(snap.version) >= 3 && snap.stickers_count != null
+  const stickerLines = hasStickers && Array.isArray(inp.stickers)
+    ? formatStickerList(inp.stickers).split('\n').filter(Boolean).map((line) => `${line} мм`)
+    : []
 
   const tirage = views.length > 1
     ? `${formatInt(snap.qty)} шт (${views.map((v, i) => `вид ${i + 1} — ${formatInt(v)}`).join(', ')})`
@@ -80,6 +89,9 @@ export function CalcSnapshotCard({ order, items = [] }) {
         <InfoField label="Материал" value={inp.film_name || '—'} />
         <InfoField label="Ламинация" value={inp.options?.lamination ? (inp.lam_name || 'да') : 'нет'} />
         <InfoField label="Опции" value={options.length > 0 ? options.join(', ') : '—'} />
+        {hasStickers && (
+          <InfoField label="Стикеров в паке" value={formatInt(snap.stickers_count)} />
+        )}
         <InfoField label="Цена за 1 шт" value={snap.price_per_unit != null ? formatPrice(snap.price_per_unit) : '—'} />
         <InfoField label="Итого по расчёту" value={snap.total_rounded != null ? formatRub(snap.total_rounded) : '—'} />
         {snap.cost_total != null && (
@@ -89,6 +101,17 @@ export function CalcSnapshotCard({ order, items = [] }) {
           <InfoField label="Наценка по расчёту" value={`×${Number(snap.markup).toFixed(2).replace('.', ',')}`} />
         )}
       </div>
+
+      {stickerLines.length > 0 && (
+        <details className="mt-4 text-sm">
+          <summary className="cursor-pointer select-none py-2 font-medium text-text-muted hover:text-text">
+            Размеры стикеров
+          </summary>
+          <ul className="mt-1 space-y-0.5 tabular-nums">
+            {stickerLines.map((line, i) => <li key={i}>{line}</li>)}
+          </ul>
+        </details>
+      )}
     </div>
   )
 }

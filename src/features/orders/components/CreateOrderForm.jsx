@@ -7,7 +7,10 @@
 //   initialValues   — значения поверх дефолтов формы; ключ `variants` (массив
 //                     { width_mm, height_mm, qty }) задаёт виды изделий при N > 1
 //   prefilledKeys   — поля с серой меткой «из расчёта» (остаются редактируемыми)
-//   onCreated(order)— вызывается после успешного создания (навигация / тост — у родителя)
+//   onCreated(order)— вызывается после успешного создания (навигация / тост — у родителя).
+//                     Может вернуть Promise — форма дождётся его, кнопка «Создать
+//                     заказ» до конца в состоянии загрузки (R29: калькулятор
+//                     прикрепляет макет — без ожидания заказ можно было отправить дважды)
 //   onCancel()      — кнопка «Отмена»
 //   buildExtraOrderData(values, payload) — доп. колонки заказа (снимок расчёта и т.п.)
 //   onDirtyChange(bool) — форма изменена пользователем (подтверждение закрытия)
@@ -15,12 +18,15 @@
 //   initialExtraSelection — R27.2: доп. материалы заказа { [category_id]: material_id }
 //                     (калькулятор передаёт NFC-метку); сохраняются, только если
 //                     категория видна в форме (её этап есть в маршруте)
+//   calcStickersCount — R29: число стикеров в паке по расчёту калькулятора (3D-стикерпак).
+//                     Если «Итого в паке» с ним не совпадает — подсказка «В расчёте N
+//                     стикеров». Сохранение не блокирует
 //
 // Цена: без права view:finance поле скрыто. Если цена пришла из расчёта
 // (prefilledKeys содержит price_final) — она пишется в заказ и без права на
 // финансы (ТЗ 6.2). Ручное создание без права — как раньше.
 
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { useState, useRef, useCallback, useEffect, useMemo, useId } from 'react'
 import ConfirmDialog from '@/shared/components/ConfirmDialog'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -65,6 +71,15 @@ const IMAGE_RX = /\.(png|jpe?g|webp|gif|avif)(\?.*)?$/i
 function FieldError({ error }) {
   if (!error) return null
   return <p className="text-danger text-xs mt-1 font-medium">{error.message}</p>
+}
+
+/** «1 стикер», «3 стикера», «5 стикеров». */
+function pluralStickers(n) {
+  const m10 = n % 10
+  const m100 = n % 100
+  if (m10 === 1 && m100 !== 11) return 'стикер'
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'стикера'
+  return 'стикеров'
 }
 
 /** R25.6: серая метка у поля, заполненного из калькулятора. */
@@ -187,6 +202,7 @@ export function CreateOrderForm({
   onDirtyChange,
   variant = 'page',
   initialExtraSelection,
+  calcStickersCount = null,
 }) {
   const { profile } = useAuth()
   // Начальные значения фиксируются при монтировании: попап калькулятора берёт
@@ -364,6 +380,12 @@ export function CreateOrderForm({
     () => stickerTypes.filter((t) => t.shape && Number(t.number) > 0),
     [stickerTypes],
   )
+  // R29: «Итого в паке» (как уйдёт в заказ) против числа стикеров из расчёта.
+  const totalInPackNow = standardPerPack + (isStickerpack3D ? validStickerTypes.length : 0)
+  const stickersPerPackId = useId()
+  const calcStickersMismatch = isStickerpack
+    && Number.isInteger(calcStickersCount) && calcStickersCount > 0
+    && totalInPackNow !== calcStickersCount
   const isMockupImage = mockupPath && IMAGE_RX.test(mockupPath)
   const isOther = orderType === 'other'
   const isSubcontract = !!watch('is_subcontract')
@@ -686,7 +708,7 @@ export function CreateOrderForm({
         }
       }
 
-      onCreated?.(order)
+      await onCreated?.(order)
     } catch (err) {
       captureError(err, {
         tags: { source: `CreateOrderPage.submit.${stage}` },
@@ -928,10 +950,24 @@ export function CreateOrderForm({
             {isStickerpack && (
               <div className="space-y-2">
                 <div>
-                  <label className="block text-sm font-medium mb-1">
+                  <label htmlFor={stickersPerPackId} className="block text-sm font-medium mb-1">
                     {isStickerpack3D ? 'Кол-во стандартных стикеров' : 'Стикеров в паке'}
+                    <FromCalc show={isPrefilled('stickers_per_pack')} />
                   </label>
-                  <Input type="number" inputMode="numeric" min="0" {...register('stickers_per_pack')} />
+                  <Input
+                    id={stickersPerPackId} type="number" inputMode="numeric" min="0"
+                    aria-describedby={calcStickersMismatch ? `${stickersPerPackId}-calc` : undefined}
+                    {...register('stickers_per_pack')}
+                  />
+                  {calcStickersMismatch && (
+                    <p
+                      id={`${stickersPerPackId}-calc`}
+                      className="mt-1 inline-block rounded-lg border border-warning/50 bg-warning/15 px-2 py-1 text-xs font-medium"
+                      role="status"
+                    >
+                      В расчёте {calcStickersCount} {pluralStickers(calcStickersCount)}
+                    </p>
+                  )}
                 </div>
                 {isStickerpack3D && (
                   <div className="space-y-2 p-3 rounded-xl border border-border bg-surface-dim">

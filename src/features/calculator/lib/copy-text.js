@@ -100,6 +100,8 @@ export function buildDetailedText(result, labels = {}, settings = DEFAULT_CALC_S
     `Ламинация: ${input.options.lamination ? (labels.lamination || 'да') : 'нет'}`,
     `Размер: ${input.widthMm} × ${input.heightMm} мм (${formatArea(result.areaCm2)} см²)`,
   ]
+  // R29: 3D-стикерпак, посчитанный по стикерам, — число стикеров в паке.
+  if (result.perSticker) lines.push(`Стикеров в паке: ${(result.stickers || []).length}`)
   const tirage = viewsCount > 1
     ? `${formatInt(qty)} шт (${views.map((v, i) => `вид ${i + 1} — ${formatInt(v)} шт`).join(', ')})`
     : `${formatInt(qty)} шт`

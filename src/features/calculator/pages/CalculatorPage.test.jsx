@@ -9,9 +9,23 @@ vi.mock('@/features/auth/hooks/useAuth', () => ({ useAuth: () => ({ profile: { i
 vi.mock('@/features/auth/hooks/useCanDo', () => ({ useCanDo: (p) => (p === 'view:finance' ? canFinance : p === 'order:create' ? canCreate : true) }))
 // Попап с формой заказа проверяется отдельно (CreateOrderModal.test.jsx).
 vi.mock('../components/CreateOrderModal', () => ({
-  CreateOrderModal: ({ result, film, lam }) => (
+  CreateOrderModal: ({ result, film, lam, layoutFile, stickersSource }) => (
     <div role="dialog" data-testid="create-order-modal">
       {result.orderType}|{result.qty}|{result.totalRounded}|{film?.id}|{lam?.id || 'none'}
+      {stickersSource ? `|${stickersSource}|${layoutFile ? layoutFile.name : 'nofile'}` : ''}
+    </div>
+  ),
+}))
+// R29: замер по макету (canvas, worker, pdf.js) проверяется отдельно — здесь заглушка.
+vi.mock('../components/LayoutMeasure', () => ({
+  LayoutMeasure: ({ onStickersMeasured, onFileChange }) => (
+    <div data-testid="layout-measure">
+      <button type="button" onClick={() => {
+        onFileChange?.(new File(['x'], 'maket.png', { type: 'image/png' }))
+        onStickersMeasured([[41, 21], [26, 19]])
+      }}>
+        Замерить (заглушка)
+      </button>
     </div>
   ),
 }))
@@ -170,6 +184,130 @@ describe('CalculatorPage', () => {
       // 10 651 + 2 × 500
       expect(screen.getAllByText('11 651 ₽').length).toBeGreaterThan(0)
       expect(screen.getByText('2 ч × 500 ₽')).toBeInTheDocument()
+    })
+  })
+
+  describe('R29: стикеры в 3D-стикерпаке', () => {
+    // К1: 3D-стикерпак 105×148, белая, 500 шт; по умолчанию 8 стикеров 30×30.
+    const PACK3D = { product: 'pack', width: '105', height: '148', filmId: 'f1', views: [500], options: { resin3d: true } }
+    const renderPack = (more = {}) => render(<CalculatorPage />, { state: { calcRestore: { ...PACK3D, ...more } } })
+    const blockTitle = () => screen.queryByRole('heading', { name: 'Стикеры в паке' })
+
+    it('блок виден только у стикерпака с 3D заливкой', () => {
+      render(<CalculatorPage />)
+      expect(blockTitle()).toBeNull()
+      fireEvent.click(screen.getByRole('tab', { name: 'Стикерпак' }))
+      expect(blockTitle()).toBeNull()
+      fireEvent.click(screen.getByLabelText(/3D заливка/))
+      expect(blockTitle()).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('tab', { name: 'Стикер' }))
+      expect(blockTitle()).toBeNull()
+    })
+
+    it('по умолчанию 8 стикеров 30×30: К1 — 191,5 ₽/шт, 95 758 ₽, таблица по числу стикеров', () => {
+      renderPack()
+      expect(screen.getByRole('radio', { name: 'Одного размера' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByLabelText('Стикеров в паке').value).toBe('8')
+      expect(screen.getAllByText('191,5 ₽').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('95 758 ₽').length).toBeGreaterThan(0)
+      expect(screen.getByText('8 стикеров · 72 см² · занято 46 % листа')).toBeInTheDocument()
+      expect(screen.getByText('Цена пака по числу стикеров')).toBeInTheDocument()
+      // Строки 1…17 (155,4 см² / 9 см²), текущая — 8.
+      const current = document.querySelector('tr[aria-current="true"] td')
+      expect(current?.textContent).toBe('8')
+      expect(screen.getByRole('columnheader', { name: 'Тираж 500 шт' })).toBeInTheDocument()
+      expect(screen.getByRole('columnheader', { name: 'Себест. пака' })).toBeInTheDocument()
+    })
+
+    it('разбивка себестоимости: «Лист» и «Стикеры: смола и заливка» на 1 пак', () => {
+      renderPack()
+      expect(screen.getByText('Лист, ₽ на 1 пак')).toBeInTheDocument()
+      expect(screen.getByText('24,9 ₽')).toBeInTheDocument()
+      expect(screen.getByText('Стикеры: смола и заливка, ₽ на 1 пак')).toBeInTheDocument()
+      expect(screen.getByText('66,4 ₽')).toBeInTheDocument()
+    })
+
+    it('без view:finance — ни разбивки, ни себестоимости в таблице по числу стикеров', () => {
+      canFinance = false
+      renderPack()
+      expect(screen.getByText('Цена пака по числу стикеров')).toBeInTheDocument()
+      expect(screen.queryByRole('columnheader', { name: 'Себест. пака' })).toBeNull()
+      expect(screen.queryByText('Лист, ₽ на 1 пак')).toBeNull()
+    })
+
+    it('без стикеров: «Укажите стикеры в паке», кнопки копирования и заказа отключены, сумм нет', () => {
+      renderPack()
+      fireEvent.click(screen.getByRole('radio', { name: 'Список размеров' }))
+      expect(screen.getAllByText('Укажите стикеры в паке').length).toBeGreaterThan(0)
+      for (const b of screen.getAllByRole('button', { name: 'Скопировать' })) expect(b).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Скопировать подробно' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Создать заказ' })).toBeDisabled()
+      // Ни таблицы тиражей, ни таблицы по числу стикеров; на чипах опций сумм нет.
+      expect(screen.queryAllByRole('table')).toHaveLength(0)
+      expect(screen.queryByText(/^[+−][\d\s]+ ₽$/)).toBeNull()
+      expect(screen.queryByText('95 758 ₽')).toBeNull()
+    })
+
+    it('размер стикера вне 3–500 мм — подсказка и режим обязательности', () => {
+      renderPack()
+      fireEvent.change(screen.getByLabelText('Ширина стикера, мм'), { target: { value: '2' } })
+      expect(screen.getByText('Размер стикера — от 3 до 500 мм')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Создать заказ' })).toBeDisabled()
+    })
+
+    it('список размеров: строки вне диапазона не учитываются', () => {
+      renderPack()
+      fireEvent.click(screen.getByRole('radio', { name: 'Список размеров' }))
+      const list = screen.getByLabelText('Размеры стикеров, мм')
+      expect(list).toHaveAttribute('placeholder', '1. 41 × 21\n2. 26 × 19\n3. 34 × 24')
+      fireEvent.change(list, { target: { value: '1. 41 × 21\n2. 2 × 30\n3. 26 × 19\n4. 34 × 24' } })
+      expect(screen.getByText('Не учтено строк: 1 (размер от 3 до 500 мм)')).toBeInTheDocument()
+      // К3: 41×21, 26×19, 34×24 → 97,8 ₽/шт, 48 913 ₽.
+      expect(screen.getAllByText('97,8 ₽').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('48 913 ₽').length).toBeGreaterThan(0)
+      expect(screen.getByText(/^3 стикера · /)).toBeInTheDocument()
+    })
+
+    it('состояние блока сохраняется, когда 3D выключили и включили снова', () => {
+      renderPack()
+      fireEvent.click(screen.getByRole('button', { name: 'Больше стикеров' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Больше стикеров' }))
+      expect(screen.getByLabelText('Стикеров в паке').value).toBe('10')
+      fireEvent.click(screen.getByLabelText(/3D заливка/))
+      expect(blockTitle()).toBeNull()
+      fireEvent.click(screen.getByLabelText(/3D заливка/))
+      expect(screen.getByLabelText('Стикеров в паке').value).toBe('10')
+    })
+
+    it('восстановление расчёта со стикерами заполняет список', () => {
+      renderPack({ stickers: [[41, 21]], stickersMode: 'list' })
+      expect(screen.getByRole('radio', { name: 'Список размеров' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByLabelText('Размеры стикеров, мм').value).toBe('1. 41 × 21')
+      expect(screen.getByText(/^1 стикер · 8,6 см²/)).toBeInTheDocument()
+      expect(screen.queryAllByText('Укажите стикеры в паке')).toHaveLength(0)
+    })
+
+    it('расчёт по прежней формуле: сообщение, пока стикеры не указаны', () => {
+      renderPack({ legacyFormula: true })
+      expect(screen.getByText('Расчёт сделан по прежней формуле. Укажите стикеры, чтобы пересчитать')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Создать заказ' })).toBeDisabled()
+      fireEvent.change(screen.getByLabelText('Размеры стикеров, мм'), { target: { value: '30 × 30' } })
+      expect(screen.queryByText('Расчёт сделан по прежней формуле. Укажите стикеры, чтобы пересчитать')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Создать заказ' })).not.toBeDisabled()
+    })
+
+    it('«Создать заказ» передаёт способ ввода; файл макета — только в режиме «Из макета»', () => {
+      const { unmount } = renderPack()
+      fireEvent.click(screen.getByRole('button', { name: 'Создать заказ' }))
+      expect(screen.getByTestId('create-order-modal').textContent).toBe('stickerpack3D|500|95758|f1|none|same|nofile')
+      unmount()
+
+      renderPack()
+      fireEvent.click(screen.getByRole('radio', { name: 'Из макета' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Замерить (заглушка)' }))
+      expect(screen.getByLabelText('Размеры по макету, мм').value).toBe('1. 41 × 21\n2. 26 × 19')
+      fireEvent.click(screen.getByRole('button', { name: 'Создать заказ' }))
+      expect(screen.getByTestId('create-order-modal').textContent).toMatch(/\|layout\|maket\.png$/)
     })
   })
 })

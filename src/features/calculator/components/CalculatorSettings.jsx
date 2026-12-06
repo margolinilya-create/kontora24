@@ -16,7 +16,7 @@ import { formatDateTime } from '@/shared/lib/utils'
 import { useCanDo } from '@/features/auth/hooks/useCanDo'
 import { useCalculatorSettings } from '../hooks/useCalculatorSettings'
 import {
-  calculate, costPerCm2, validateCalcSettings, getPath, setPath, normalizeSettings,
+  calculate, costPerCm2, validateCalcSettings, getPath, setPath, normalizeSettings, stickerCost,
   FILM_GROUPS, TIERS_STICKER,
 } from '../lib/calc'
 import { resolvePrice, materialsWithoutPrice, materialDisplayName } from '../lib/materials'
@@ -56,6 +56,17 @@ const SECTIONS = [
       ['resin3d.resin', 'Смола, ₽/см²'], ['resin3d.rent', 'Аренда + электричество, ₽/см²'], ['resin3d.tax', 'Налог, ₽/см²'],
       ['resin3d.markup_sticker_max', 'Наценка стикера, макс ×'], ['resin3d.markup_sticker_min', 'Наценка стикера, мин ×'],
       ['resin3d.markup_pack_max', 'Наценка стикерпака, макс ×'], ['resin3d.markup_pack_min', 'Наценка стикерпака, мин ×'],
+    ],
+  },
+  {
+    // R29 (ТЗ 03.12): себестоимость стикера 3D-стикерпака g(s) — большее из двух линий.
+    key: 'pack_stickers',
+    title: 'Стикеры в 3D-стикерпаке',
+    fields: [
+      ['pack_stickers.small_fix', 'Мелкий стикер: за штуку, ₽'],
+      ['pack_stickers.small_rate', 'Мелкий стикер: за см², ₽'],
+      ['pack_stickers.big_fix', 'Крупный стикер: за штуку, ₽'],
+      ['pack_stickers.big_rate', 'Крупный стикер: за см², ₽'],
     ],
   },
   {
@@ -199,6 +210,9 @@ export function CalculatorSettings() {
                 </div>
               ))}
             </div>
+            {section.key === 'pack_stickers' && (
+              <PackStickersHint settings={parsed} invalid={section.fields.some(([path]) => errors[path])} />
+            )}
           </fieldset>
         ))}
       </div>
@@ -376,6 +390,19 @@ export function CalculatorSettings() {
           <Button type="button" onClick={handleSave} loading={saving} disabled={!dirty || hasErrors}>Сохранить</Button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** R29: пояснение к ставкам стикера и живой пример по введённым значениям. */
+function PackStickersHint({ settings, invalid }) {
+  const example = !invalid && settings ? formatPrice(stickerCost(9, settings)) : '—'
+  return (
+    <div className="mt-3 space-y-1 text-xs">
+      <p className="text-text-muted">
+        Себестоимость стикера равна большему из двух значений: для мелкого и для крупного стикера
+      </p>
+      <p className="font-medium tabular-nums" aria-live="polite">Стикер 30×30 мм: {example}</p>
     </div>
   )
 }

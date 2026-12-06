@@ -136,6 +136,35 @@ describe('copy-text', () => {
     expect(plain).not.toContain('•')
   })
 
+  it('R29: 3D-стикерпак по стикерам — «Стикеров в паке: N» сразу после размера (К1)', () => {
+    const res = calculate({
+      ...PACK, views: [500], options: { resin3d: true },
+      stickers: Array.from({ length: 8 }, () => [30, 30]),
+    }, S)
+    expect(buildDetailedText(res, { material: 'Белая плёнка', lamination: null }, S)).toBe([
+      'Расчёт стоимости — Контора',
+      '————————————————————',
+      'Продукция: 3D стикерпак',
+      'Материал: Белая плёнка',
+      'Ламинация: нет',
+      'Размер: 105 × 148 мм (155,4 см²)',
+      'Стикеров в паке: 8',
+      'Тираж: 500 шт',
+      'Цена за 1 шт: 191,5 ₽',
+      '————————————————————',
+      'Итого: 95 758 ₽',
+    ].join('\n'))
+    // Короткий текст не меняется.
+    expect(buildShortText(res)).toBe('3D стикерпак · 105×148 мм · 500 шт\nИтого: 95 758 ₽')
+  })
+
+  it('R29: без расчёта по стикерам строки «Стикеров в паке» нет', () => {
+    const noStickers = calculate({ ...PACK, views: [150], options: { resin3d: true } }, S)
+    const plainPack = calculate({ ...PACK, views: [500], options: {}, stickers: [[30, 30]] }, S)
+    expect(buildDetailedText(noStickers, { material: 'X' }, S)).not.toContain('Стикеров в паке')
+    expect(buildDetailedText(plainPack, { material: 'X' }, S)).not.toContain('Стикеров в паке')
+  })
+
   it('в тексты не попадают себестоимость и наценка', () => {
     const both = buildShortText(r) + buildDetailedText(r, { material: 'X' })
     expect(both).not.toMatch(/себестоим|наценк|×\d,\d/i)

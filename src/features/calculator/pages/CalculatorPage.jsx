@@ -33,6 +33,11 @@ import { OptionToggle } from '../components/OptionToggle'
 import { PriceTiersTable } from '../components/PriceTiersTable'
 import { CopyButton } from '../components/CopyButton'
 import { CreateOrderModal } from '../components/CreateOrderModal'
+import { PackStickersBlock } from '../components/PackStickersBlock'
+import {
+  parseStickerList, formatStickerList, sameSizeStickers, clampStickersCount, maxStickersOnSheet,
+  STICKER_DEFAULT_MM,
+} from '../lib/pack-stickers'
 
 const PRODUCT_TABS = [
   { key: 'sticker', label: 'Стикер' },
@@ -63,6 +68,33 @@ const SELECT_CLASS = 'w-full rounded-xl border border-border bg-surface px-3.5 p
 const EMPTY_OPTIONS = {
   resin3d: false, lamination: false, montage: false, urgent: false, bag: false,
   partner: false, cut: false, nfc: false, design: false, designEdit: false, manual: false,
+}
+
+// R29: стикеров в паке по умолчанию (режим «Одного размера», 30×30 мм).
+const STICKERS_DEFAULT_COUNT = 8
+
+/** R29: начальное состояние блока «Стикеры в паке» из восстановленного расчёта. */
+function initialStickersState(restored) {
+  const base = {
+    mode: 'same',
+    countText: String(STICKERS_DEFAULT_COUNT),
+    w: String(STICKER_DEFAULT_MM),
+    h: String(STICKER_DEFAULT_MM),
+    sizesText: '',
+  }
+  const list = Array.isArray(restored?.stickers) ? restored.stickers.filter((x) => Array.isArray(x) && x.length >= 2) : []
+  if (list.length > 0) {
+    const [w0, h0] = list[0]
+    const same = list.every(([w, h]) => w === w0 && h === h0)
+    if (restored.stickersMode === 'same' && same) {
+      return { ...base, countText: String(clampStickersCount(list.length)), w: String(w0).replace('.', ','), h: String(h0).replace('.', ',') }
+    }
+    const mode = restored.stickersMode === 'layout' ? 'layout' : 'list'
+    return { ...base, mode, sizesText: formatStickerList(list) }
+  }
+  // Снимок по прежней формуле (v1/v2) — блок пуст, пока стикеры не указаны.
+  if (restored?.legacyFormula) return { ...base, mode: 'list' }
+  return base
 }
 
 const fmtCm2 = (v) => (Math.round(v * 10000) / 10000).toString().replace('.', ',')
@@ -107,6 +139,15 @@ export default function CalculatorPage() {
   const [options, setOptions] = useState(restored ? { ...EMPTY_OPTIONS, ...restored.options } : EMPTY_OPTIONS)
   const [manualHours, setManualHours] = useState(restored?.manualHours ?? MANUAL_HOURS_DEFAULT)
   const [manualText, setManualText] = useState(() => formatHours(restored?.manualHours ?? MANUAL_HOURS_DEFAULT))
+  // R29: блок «Стикеры в паке» (3D-стикерпак) — состояние не сбрасывается, когда блок скрыт.
+  const [stickersInit] = useState(() => initialStickersState(restored))
+  const [stickersMode, setStickersMode] = useState(stickersInit.mode)
+  const [stickersCountText, setStickersCountText] = useState(stickersInit.countText)
+  const [stickerW, setStickerW] = useState(stickersInit.w)
+  const [stickerH, setStickerH] = useState(stickersInit.h)
+  const [sizesText, setSizesText] = useState(stickersInit.sizesText)
+  const [layoutFile, setLayoutFile] = useState(null)
+  const legacyFormula = !!restored?.legacyFormula
   const [createOpen, setCreateOpen] = useState(false)
   const [hideCost, setHideCost] = useState(() => readHideCost(profile?.id))
 
@@ -122,6 +163,16 @@ export default function CalculatorPage() {
   const viewsCount = views.length
   const qty = sumViews(views)
 
+  // R29: стикеры 3D-стикерпака — только когда блок виден.
+  const stickersVisible = product === 'pack' && !!options.resin3d
+  const stickersCount = clampStickersCount(stickersCountText)
+  const parsedList = useMemo(() => parseStickerList(sizesText), [sizesText])
+  const stickers = useMemo(
+    () => (stickersMode === 'same' ? sameSizeStickers(stickersCount, stickerW, stickerH) : parsedList.stickers),
+    [stickersMode, stickersCount, stickerW, stickerH, parsedList],
+  )
+  const needsStickers = stickersVisible && stickers.length === 0
+
   const input = useMemo(() => ({
     product,
     widthMm: toInt(width),
@@ -132,8 +183,9 @@ export default function CalculatorPage() {
     manualHours,
     views,
     options,
+    stickers: stickersVisible ? stickers : undefined,
   }), [product, width, height, film?.calc_price_group, filmPrice.source, filmPrice.priceCm2Raw,
-    nfc.available, nfc.price, manualHours, views, options])
+    nfc.available, nfc.price, manualHours, views, options, stickersVisible, stickers])
 
   const result = useMemo(() => calculate(input, settings), [input, settings])
   const deltas = useMemo(() => optionDeltas(input, settings), [input, settings])
@@ -143,6 +195,20 @@ export default function CalculatorPage() {
   const sizeValid = input.widthMm > 0 && input.heightMm > 0
   const qtyValid = qty >= MIN_QTY
   const ready = sizeValid && qtyValid && !!film
+  // R29: 3D-стикерпак без стикеров не считается — цены и суммы не показываем.
+  const priced = ready && !needsStickers
+
+  // R29: «Цена пака по числу стикеров» — режим «Одного размера», от 1 до вместимости листа.
+  const countTable = useMemo(() => {
+    if (!stickersVisible || stickersMode !== 'same' || stickers.length === 0 || !ready) return null
+    const [w, h] = stickers[0]
+    const max = Math.max(maxStickersOnSheet(input.widthMm, input.heightMm, w, h), stickersCount)
+    return Array.from({ length: max }, (_, i) => {
+      const n = i + 1
+      const r = calculate({ ...input, stickers: sameSizeStickers(n, w, h) }, settings)
+      return { n, costPerUnit: r.costPerUnit, pricePerUnit: r.pricePerUnit, total: r.totalRounded, current: n === stickersCount }
+    })
+  }, [stickersVisible, stickersMode, stickers, ready, input, settings, stickersCount])
 
   const labels = { material: materialDisplayName(film), lamination: laminationDisplayName(lam) }
   const optionLines = buildOptionLines(result, settings)
@@ -156,6 +222,16 @@ export default function CalculatorPage() {
   function changeProduct(next) {
     setProduct(next)
     if (next === 'pack') setOptions((prev) => ({ ...prev, cut: false }))
+  }
+
+  function setPackSize(a, b) {
+    // LayoutMeasure: «Поставить размер пака Ш × В мм» — (w, h) или { w, h }.
+    const w = a != null && typeof a === 'object' ? a.w : a
+    const h = a != null && typeof a === 'object' ? a.h : b
+    const wi = Math.round(Number(w))
+    const hi = Math.round(Number(h))
+    if (wi > 0) setWidth(String(Math.min(wi, 9999)))
+    if (hi > 0) setHeight(String(Math.min(hi, 9999)))
   }
 
   function applyPreset(p) {
@@ -328,6 +404,29 @@ export default function CalculatorPage() {
             </div>
           </div>
 
+          {stickersVisible && (
+            <PackStickersBlock
+              mode={stickersMode}
+              onModeChange={setStickersMode}
+              countText={stickersCountText}
+              onCountTextChange={setStickersCountText}
+              widthText={stickerW}
+              heightText={stickerH}
+              onWidthChange={setStickerW}
+              onHeightChange={setStickerH}
+              sizesText={sizesText}
+              onSizesTextChange={setSizesText}
+              invalidCount={stickersMode === 'same' ? 0 : parsedList.invalidCount}
+              stickers={stickers}
+              packWidthMm={input.widthMm}
+              packHeightMm={input.heightMm}
+              layoutFile={layoutFile}
+              onLayoutFileChange={setLayoutFile}
+              onSetPackSize={setPackSize}
+              legacy={legacyFormula}
+            />
+          )}
+
           <div className="bg-surface rounded-2xl border border-border p-4 space-y-4">
             <div>
               <Input
@@ -387,7 +486,7 @@ export default function CalculatorPage() {
                 hint={key === 'nfc' && !nfc.available ? nfc.reason : OPTION_HINTS[key]}
                 checked={!!options[key] && !(key === 'nfc' && !nfc.available)}
                 onChange={(v) => setOption(key, v)}
-                delta={ready ? deltas[key] : 0}
+                delta={priced ? deltas[key] : 0}
                 disabled={key === 'nfc' && !nfc.available}
               >
                 {key === 'lamination' && (
@@ -432,7 +531,9 @@ export default function CalculatorPage() {
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs text-text-muted">Цена за 1 шт</p>
-                <p className="text-3xl font-bold font-display tabular-nums">{ready ? formatPrice(result.pricePerUnit) : '—'}</p>
+                {needsStickers
+                  ? <p className="text-lg font-semibold text-text mt-1" role="status">Укажите стикеры в паке</p>
+                  : <p className="text-3xl font-bold font-display tabular-nums">{ready ? formatPrice(result.pricePerUnit) : '—'}</p>}
               </div>
               {canFinance && (
                 <Button type="button" variant="ghost" size="sm" onClick={toggleHideCost}
@@ -444,8 +545,8 @@ export default function CalculatorPage() {
             </div>
             <div>
               <p className="text-xs text-text-muted">Стоимость тиража</p>
-              <p className="text-2xl font-bold tabular-nums">{ready ? formatRub(result.totalRounded) : '—'}</p>
-              {ready && (
+              <p className="text-2xl font-bold tabular-nums">{priced ? formatRub(result.totalRounded) : '—'}</p>
+              {priced && (
                 <p className="text-xs text-text-muted mt-0.5 tabular-nums">
                   {formatInt(qty)} шт × {formatPrice(result.pricePerUnit)}
                   {result.extrasTotal > 0 && ` + доплаты ${formatRub(result.extrasTotal)}`}
@@ -453,7 +554,7 @@ export default function CalculatorPage() {
               )}
             </div>
 
-            {showCost && ready && (
+            {showCost && priced && (
               <dl className="grid grid-cols-3 gap-2 pt-3 border-t border-border text-sm">
                 <div className="min-w-0">
                   <dt className="text-xs text-text-muted">Себест. 1 шт</dt>
@@ -471,7 +572,11 @@ export default function CalculatorPage() {
             )}
           </div>
 
-          {showCost && ready && <CostBreakdown result={result} />}
+          {showCost && priced && <CostBreakdown result={result} />}
+
+          {countTable && priced && (
+            <StickersCountTable rows={countTable} qty={qty} showCost={showCost} />
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <Tile label="Площадь изделия" value={sizeValid ? `${formatArea(result.areaCm2)} см²` : '—'} />
@@ -488,27 +593,29 @@ export default function CalculatorPage() {
                 <SummaryRow label="Материал" value={labels.material} />
                 <SummaryRow label="Ламинация" value={options.lamination ? (labels.lamination || 'да') : 'нет'} />
                 <SummaryRow label="Размер" value={`${input.widthMm} × ${input.heightMm} мм`} />
+                {result.perSticker && <SummaryRow label="Стикеров в паке" value={result.stickers.length} />}
                 <SummaryRow
                   label="Тираж"
                   value={viewsCount > 1
                     ? `${formatInt(qty)} шт (${views.map((v, i) => `вид ${i + 1} — ${formatInt(v)}`).join(', ')})`
                     : `${formatInt(qty)} шт`}
                 />
-                <SummaryRow label="Цена за 1 шт" value={formatPrice(result.pricePerUnit)} />
-                {optionLines.length > 0 && <p className="text-text-muted pt-1">Дополнительно:</p>}
-                {optionLines.map((l) => (
+                <SummaryRow label="Цена за 1 шт" value={priced ? formatPrice(result.pricePerUnit) : '—'} />
+                {priced && optionLines.length > 0 && <p className="text-text-muted pt-1">Дополнительно:</p>}
+                {priced && optionLines.map((l) => (
                   <SummaryRow key={l.key} label={l.label} value={l.text} />
                 ))}
                 <div className="flex justify-between gap-3 pt-2 mt-1 border-t border-border font-semibold">
                   <dt>Итого</dt>
-                  <dd className="tabular-nums">{formatRub(result.totalRounded)}</dd>
+                  <dd className="tabular-nums">{priced ? formatRub(result.totalRounded) : '—'}</dd>
                 </div>
               </dl>
+              {needsStickers && <p className="text-sm text-text-muted mt-3">Укажите стикеры в паке</p>}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-4">
-                <CopyButton getText={() => buildShortText(result)}>Скопировать</CopyButton>
-                <CopyButton getText={() => buildDetailedText(result, labels, settings)}>Скопировать подробно</CopyButton>
+                <CopyButton getText={() => buildShortText(result)} disabled={!priced}>Скопировать</CopyButton>
+                <CopyButton getText={() => buildDetailedText(result, labels, settings)} disabled={!priced}>Скопировать подробно</CopyButton>
                 {canCreateOrder && (
-                  <Button type="button" className="sm:col-span-2" onClick={() => setCreateOpen(true)}>
+                  <Button type="button" className="sm:col-span-2" onClick={() => setCreateOpen(true)} disabled={!priced}>
                     Создать заказ
                   </Button>
                 )}
@@ -518,9 +625,9 @@ export default function CalculatorPage() {
 
           <div className="bg-surface rounded-2xl border border-border p-4">
             <h2 className="text-sm font-semibold mb-2">Цены по тиражам</h2>
-            {ready
-              ? <PriceTiersTable tiers={tiers} showMarkup={showCost} />
-              : <p className="text-sm text-text-muted">Укажите размер, материал и тираж</p>}
+            {!ready && <p className="text-sm text-text-muted">Укажите размер, материал и тираж</p>}
+            {ready && needsStickers && <p className="text-sm text-text-muted">Укажите стикеры в паке</p>}
+            {priced && <PriceTiersTable tiers={tiers} showMarkup={showCost} />}
           </div>
         </section>
       </div>
@@ -530,14 +637,16 @@ export default function CalculatorPage() {
         <div className="lg:hidden sticky bottom-2 z-20 bg-surface/95 backdrop-blur-md border border-border rounded-2xl shadow-card p-3 flex items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-xs text-text-muted">Итого</p>
-            <p className="text-lg font-bold tabular-nums truncate">{formatRub(result.totalRounded)}</p>
+            {priced
+              ? <p className="text-lg font-bold tabular-nums truncate">{formatRub(result.totalRounded)}</p>
+              : <p className="text-sm font-semibold truncate">Укажите стикеры в паке</p>}
           </div>
-          <CopyButton variant="primary" getText={() => buildShortText(result)}>Скопировать</CopyButton>
+          <CopyButton variant="primary" getText={() => buildShortText(result)} disabled={!priced}>Скопировать</CopyButton>
         </div>
       )}
 
       {/* R25.6: попап «Создать заказ» — расчёт фиксируется на момент открытия */}
-      {createOpen && ready && (
+      {createOpen && priced && (
         <CreateOrderModal
           result={result}
           film={film}
@@ -546,6 +655,8 @@ export default function CalculatorPage() {
           materialPriceSource={filmPrice.source}
           settings={settings}
           labels={labels}
+          layoutFile={stickersMode === 'layout' ? layoutFile : null}
+          stickersSource={result.perSticker ? stickersMode : null}
           onClose={() => setCreateOpen(false)}
         />
       )}
@@ -584,6 +695,18 @@ function CostBreakdown({ result }) {
           <dt>Итого за 1 см²</dt>
           <dd>{fmtCm2(result.costPerCm2)} ₽</dd>
         </div>
+        {result.perSticker && (
+          <>
+            <div className="flex justify-between gap-3 pt-1.5">
+              <dt className="text-text-muted min-w-0">Лист, ₽ на 1 пак</dt>
+              <dd>{formatPrice(result.sheetCost)}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-text-muted min-w-0">Стикеры: смола и заливка, ₽ на 1 пак</dt>
+              <dd>{formatPrice(result.stickersCost)}</dd>
+            </div>
+          </>
+        )}
         {result.nfcCostPerUnit > 0 && (
           <div className="flex justify-between gap-3 pt-1.5">
             <dt className="text-text-muted min-w-0">NFC-метка, ₽/шт</dt>
@@ -591,6 +714,45 @@ function CostBreakdown({ result }) {
           </div>
         )}
       </dl>
+    </div>
+  )
+}
+
+/**
+ * R29: «Цена пака по числу стикеров» (режим «Одного размера»). Текущее число
+ * подсвечено; себестоимость — только при showCost (view:finance, не скрыта).
+ * Таблица прокручивается внутри карточки — страница на 375px не уезжает вбок.
+ */
+function StickersCountTable({ rows, qty, showCost }) {
+  return (
+    <div className="bg-surface rounded-2xl border border-border p-4 min-w-0">
+      <h2 className="text-sm font-semibold mb-2">Цена пака по числу стикеров</h2>
+      <div className="overflow-auto max-h-80 rounded-xl border border-border">
+        <table className="w-full text-sm tabular-nums">
+          <thead className="bg-surface-2 text-text-muted text-xs sticky top-0">
+            <tr>
+              <th scope="col" className="text-left font-medium px-3 py-2">Стикеров</th>
+              {showCost && <th scope="col" className="text-right font-medium px-3 py-2 whitespace-nowrap">Себест. пака</th>}
+              <th scope="col" className="text-right font-medium px-3 py-2 whitespace-nowrap">Цена 1 пака</th>
+              <th scope="col" className="text-right font-medium px-3 py-2 whitespace-nowrap">Тираж {formatInt(qty)} шт</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr
+                key={r.n}
+                aria-current={r.current ? 'true' : undefined}
+                className={r.current ? 'bg-accent/25 font-semibold' : 'border-t border-border'}
+              >
+                <td className="px-3 py-2">{r.n}</td>
+                {showCost && <td className="px-3 py-2 text-right whitespace-nowrap">{formatPrice(r.costPerUnit)}</td>}
+                <td className="px-3 py-2 text-right whitespace-nowrap">{formatPrice(r.pricePerUnit)}</td>
+                <td className="px-3 py-2 text-right whitespace-nowrap">{formatRub(r.total)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
